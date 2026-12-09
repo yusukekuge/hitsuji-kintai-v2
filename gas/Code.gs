@@ -60,6 +60,7 @@ function initializeSpreadsheet() {
   getHeaderedSheet('payroll_adjustments', ADJUSTMENT_HEADERS);
   getHeaderedSheet('record_changes', RECORD_CHANGE_HEADERS);
   getHeaderedSheet('shift_changes', SHIFT_CHANGE_HEADERS);
+  getHeaderedSheet('day_notes', DAY_NOTE_HEADERS);
 
   Logger.log('初期化完了');
 }
@@ -70,7 +71,7 @@ function doGet(e) {
   if (action === 'ping') {
     return jsonOk({ message: 'pong' });
   }
-  return jsonOk({ message: '勤怠管理システム API is running', version: '3.4' });
+  return jsonOk({ message: '勤怠管理システム API is running', version: '3.5' });
 }
 
 function doPost(e) {
@@ -123,6 +124,12 @@ function doPost(e) {
         return jsonOk(getLastShiftSaveData(body.month));
       case 'undoLastShiftSave':
         return jsonOk(undoLastShiftSaveData(body.month, body.saveId));
+
+      // === 日ごとのメモ（店の予定） ===
+      case 'getDayNotes':
+        return jsonOk(getDayNotesData(body.year, body.month));
+      case 'saveDayNote':
+        return jsonOk(saveDayNoteData(body.date, body.text, body.before));
 
       // === 時給履歴・最低賃金 ===
       case 'getWageHistory':
@@ -1003,4 +1010,66 @@ function weeklyBackup() {
     }
   });
   Logger.log('バックアップ作成：' + name + '（ゴミ箱へ移動：' + trashed + '件）');
+}
+
+// ===== 日ごとのメモ（店の予定） =====
+// day_notes シートに1日1件。保存はその日の行だけを書き換える（月全体を消して書き直さない）
+const DAY_NOTE_HEADERS = ['id', 'date', 'text', 'createdAt', 'updatedAt'];
+const DAY_NOTE_MAX_LENGTH = 100;
+
+// 改行は \n にそろえる。長さは1文字ずつ（改行も1文字）で数える
+function normalizeNoteText_(text) {
+  return String(text === null || text === undefined ? '' : text).replace(/\r\n?/g, '\n').trim();
+}
+
+function readDayNotes_(sheet) {
+  const data = sheet.getDataRange().getValues();
+  const notes = [];
+  for (let i = 1; i < data.length; i++) {
+    const date = normalizeDateStr(data[i][1]);
+    if (!date) continue;
+    notes.push({
+      row: i + 1, id: String(data[i][0]), date: date, text: normalizeNoteText_(data[i][2]),
+      createdAt: String(data[i][3] || ''), updatedAt: String(data[i][4] || '')
+    });
+  }
+  return notes;
+}
+
+function getDayNotesData(year, month) {
+  const prefix = year + '-' + String(Number(month) + 1).padStart(2, '0');
+  return readDayNotes_(getHeaderedSheet('day_notes', DAY_NOTE_HEADERS))
+    .filter(n => n.date.indexOf(prefix) === 0 && n.text)
+    .map(n => ({ id: n.id, date: n.date, text: n.text, createdAt: n.createdAt, updatedAt: n.updatedAt }));
+}
+
+// その日のメモを保存（空なら削除）。before は画面が読み込んだときの文面。
+// 今のシートの文面が before と違えば、何もせずにエラー（ほかの端末の変更を上書きしない）
+function saveDayNoteData(date, text, before) {
+  const day = normalizeDateStr(date);
+  if (!day) throw new Error('日付が正しくありません');
+  const value = normalizeNoteText_(text);
+  if (Array.from(value).length > DAY_NOTE_MAX_LENGTH) throw new Error('メモは' + DAY_NOTE_MAX_LENGTH + '文字までです');
+  return withLock(() => {
+    const sheet = getHeaderedSheet('day_notes', DAY_NOTE_HEADERS);
+    const rows = readDayNotes_(sheet).filter(n => n.date === day);
+    const current = rows.length ? rows[rows.length - 1].text : '';
+    if (current !== normalizeNoteText_(before)) {
+      throw new Error('ほかの画面・端末で先にこの日のメモが変更されています。何も保存していません。画面を読み直してください');
+    }
+    const now = new Date().toISOString();
+    if (!value) {
+      rows.map(n => n.row).sort((a, b) => b - a).forEach(row => sheet.deleteRow(row));
+      return { date: day, text: '' };
+    }
+    if (rows.length) {
+      rows.forEach(n => {
+        sheet.getRange(n.row, 3).setNumberFormat('@').setValue(value);
+        sheet.getRange(n.row, 5).setNumberFormat('@').setValue(now);
+      });
+      return { date: day, text: value, updatedAt: now };
+    }
+    appendTextRows(sheet, [[Utilities.getUuid(), day, value, now, now]]);
+    return { date: day, text: value, updatedAt: now };
+  });
 }

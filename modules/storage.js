@@ -491,6 +491,32 @@ const Storage = (() => {
     localSet('shifts', all);
   }
 
+  // ===== 日ごとのメモ（店の予定）=====
+  // 読み込み：Map（'YYYY-MM-DD' → 文面）。読めないとき（GAS再デプロイ前・通信エラー）は null
+  async function getDayNotes(year, month) {
+    const toMap = list => new Map((list || [])
+      .map(n => [normalizeDateStr(n.date), String(n.text || '').replace(/\r\n?/g, '\n').trim()])
+      .filter(([d, t]) => d && t));
+    if (useGas) {
+      try { return toMap(await gasRequest('getDayNotes', { year, month })); }
+      catch (e) { console.warn('GAS getDayNotes failed:', e.message); return null; }
+    }
+    const prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+    return toMap(localGet('day_notes').filter(n => String(n.date).startsWith(prefix)));
+  }
+
+  // その日のメモだけを保存（空なら削除）。before：読み込んだときの文面（ほかの端末の変更を上書きしないため）
+  async function saveDayNote(date, text, before) {
+    if (useGas) {
+      try { return await gasRequest('saveDayNote', { date, text, before }); }
+      catch (e) { throw toWriteError(e); }
+    }
+    const all = localGet('day_notes').filter(n => n.date !== date);
+    if (text) all.push({ id: Utils.generateId(), date, text, createdAt: Utils.now(), updatedAt: Utils.now() });
+    localSet('day_notes', all);
+    return { date, text };
+  }
+
   // ===== シフト作成画面用：読み込み・差分保存・取り消し =====
   function normalizeShiftList(list) {
     return (list || []).map(s => ({
@@ -707,6 +733,7 @@ const Storage = (() => {
     addTimeRecordQueued, flushPendingTimeRecords, getPendingTimeRecords, isSendingPending, onPendingChange, PENDING_KEY,
     getShifts, saveShift, deleteShift, saveShiftsBulk,
     getShiftsForEdit, saveShiftChanges, getLastShiftSave, undoLastShiftSave,
+    getDayNotes, saveDayNote,
     getWageHistory, addWageHistory, deleteWageHistory, getMinWages, addMinWage,
     getSetting, setSetting, getPin, setPin, verifyPin,
     exportAllData, importAllData, resetAllData,

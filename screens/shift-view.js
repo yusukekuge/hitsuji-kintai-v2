@@ -11,9 +11,10 @@ const ShiftViewScreen = (() => {
   async function render() {
     if (currentYear === undefined) init();
     const container = document.getElementById('screen-shift-view');
-    const [staff, shifts] = await Promise.all([
+    const [staff, shifts, notes] = await Promise.all([
       Storage.getStaff(),
-      Storage.getShifts(currentYear, currentMonth)
+      Storage.getShifts(currentYear, currentMonth),
+      Storage.getDayNotes(currentYear, currentMonth)
     ]);
     const daysInMonth = Utils.getDaysInMonth(currentYear, currentMonth);
     const todayStr = Utils.today();
@@ -49,6 +50,8 @@ const ShiftViewScreen = (() => {
                 ${h.d}<br>${h.dayName}
               </div>
             `).join('')}
+
+            ${notes ? DayNotes.rowHTML(dateHeaders, notes, false) : ''}
 
             ${staff.map(s => {
               const staffShifts = {};
@@ -92,6 +95,13 @@ const ShiftViewScreen = (() => {
     });
 
     document.getElementById('sv-pdf').addEventListener('click', exportPDF);
+
+    // 店のメモ：セルが狭いので先頭1行だけ表示し、押すと全文を表示
+    container.querySelectorAll('.note-cell.has-note').forEach(cell => {
+      const open = () => DayNotes.openViewer(cell.dataset.noteDate, notes.get(cell.dataset.noteDate) || '');
+      cell.addEventListener('click', open);
+      cell.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+    });
   }
 
   async function exportPDF() {
@@ -104,6 +114,7 @@ const ShiftViewScreen = (() => {
     try {
       // タイトル＋カレンダーをまとめてキャプチャするためのラッパーを作成
       const wrapper = document.createElement('div');
+      wrapper.className = 'pdf-capture'; // 店のメモは全文を出す
       wrapper.style.cssText = 'position:absolute;left:0;top:0;background:#fff;padding:16px 12px;z-index:9999;';
 
       // タイトル要素を作成

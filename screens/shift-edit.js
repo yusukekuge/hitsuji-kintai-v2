@@ -94,11 +94,12 @@ const ShiftEditScreen = (() => {
     renderFrame(container, year, monthIdx, '<div class="se-placeholder">読み込み中…</div>');
 
     try {
-      const [staff, shifts, wageHistory, lastSave] = await Promise.all([
+      const [staff, shifts, wageHistory, lastSave, notes] = await Promise.all([
         Storage.getStaff(),
         Storage.getShiftsForEdit(year, monthIdx),
         Storage.getWageHistory(),
-        Storage.getLastShiftSave(month)
+        Storage.getLastShiftSave(month),
+        Storage.getDayNotes(year, monthIdx)
       ]);
       // あとから届いた古い読み込み結果（別の月）は捨てる
       if (seq !== loadSeq) return;
@@ -106,6 +107,7 @@ const ShiftEditScreen = (() => {
       shifts.filter(sh => sh.date.startsWith(month)).forEach(sh => base.set(cellKey(sh.staffId, sh.date), cleanShift(sh)));
       loaded = {
         month, year, monthIdx, staff, base,
+        notes, // 日ごとのメモ（店の予定）：Map または null（読めない）
         wageTable: Calc.buildWageTable(staff, wageHistory),
         lastSave: lastSave && lastSave.available !== false ? lastSave : null,
         saveAvailable: !(lastSave && lastSave.available === false)
@@ -167,7 +169,7 @@ const ShiftEditScreen = (() => {
   }
 
   function renderGrid(container) {
-    const { year, monthIdx, staff, base, lastSave, saveAvailable } = loaded;
+    const { year, monthIdx, staff, base, lastSave, saveAvailable, notes } = loaded;
     const daysInMonth = Utils.getDaysInMonth(year, monthIdx);
     const todayStr = Utils.today();
     const dateHeaders = [];
@@ -193,6 +195,8 @@ const ShiftEditScreen = (() => {
               ${h.d}<br>${h.dayName}
             </div>
           `).join('')}
+
+          ${DayNotes.rowHTML(dateHeaders, notes, true)}
 
           ${staff.map(s => `
             <div class="shift-name-cell">${Utils.escapeHtml(s.name)}</div>
@@ -238,6 +242,13 @@ const ShiftEditScreen = (() => {
 
     document.getElementById('se-save').addEventListener('click', () => save(container));
     document.getElementById('se-undo')?.addEventListener('click', () => undoLastSave(container));
+
+    // 店のメモ：日付のセルを押すと、その日のメモだけをその場で保存（シフトの保存とは別）
+    container.querySelectorAll('.note-cell').forEach(cell => {
+      const open = () => editNote(container, cell.dataset.noteDate);
+      cell.addEventListener('click', open);
+      cell.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+    });
 
     // 「休」ボタンのトグル処理
     container.querySelectorAll('.shift-off-btn').forEach(btn => {
@@ -335,6 +346,40 @@ const ShiftEditScreen = (() => {
     currentMonth = snapshot.monthIdx;
     await render();
     Utils.showToast(`保存しました（${result.count}件）`, 'success');
+  }
+
+  // 店のメモの入力・編集・削除。保存したらそのセルだけを書き換える（入力中のシフトは画面に残る）
+  function editNote(container, date) {
+    if (state !== 'ready' || !loaded || !loaded.notes) return;
+    const snapshot = loaded;
+    const before = snapshot.notes.get(date) || '';
+    DayNotes.openEditor(date, before, async text => {
+      try {
+        await Storage.saveDayNote(date, text, before);
+      } catch (e) {
+        // ほかの端末で変わっていた場合などに備えて、メモの行だけ読み直しておく
+        refreshNotes(container, snapshot);
+        throw e;
+      }
+      if (text) snapshot.notes.set(date, text); else snapshot.notes.delete(date);
+      if (loaded === snapshot) updateNoteCell(container, date, text);
+      Utils.showToast(text ? 'メモを保存しました' : 'メモを削除しました', 'success');
+    });
+  }
+
+  function updateNoteCell(container, date, text) {
+    const cell = container.querySelector(`.note-cell[data-note-date="${date}"]`);
+    if (!cell) return;
+    cell.innerHTML = DayNotes.cellInnerHTML(text, true);
+    cell.classList.toggle('has-note', !!text);
+    cell.title = text || 'メモを追加';
+  }
+
+  async function refreshNotes(container, snapshot) {
+    const notes = await Storage.getDayNotes(snapshot.year, snapshot.monthIdx);
+    if (!notes || loaded !== snapshot) return;
+    snapshot.notes = notes;
+    container.querySelectorAll('.note-cell').forEach(cell => updateNoteCell(container, cell.dataset.noteDate, notes.get(cell.dataset.noteDate) || ''));
   }
 
   async function undoLastSave(container) {

@@ -59,6 +59,25 @@
       </div>
     </div>
 
+    <!-- 日ごとのメモ（店の予定）：入力・表示。削除の確認が上に重なるよう、確認モーダルより前に置く -->
+    <div id="note-modal" class="modal">
+      <div class="modal-content">
+        <h2 id="note-title"></h2>
+        <p id="note-privacy" class="note-privacy">この内容はシフト表で誰でも見られます。お客様の名前・住所・電話番号は書かないでください</p>
+        <div id="note-view" class="note-view"></div>
+        <div id="note-edit">
+          <textarea id="note-input" class="form-input" rows="4" placeholder="例：10時 ○○配達&#10;午後 入荷"></textarea>
+          <div id="note-count" class="note-counter"></div>
+        </div>
+        <p id="note-error" class="error-text" style="display:none;"></p>
+        <div class="modal-actions">
+          <button id="note-delete" class="btn btn-danger">削除</button>
+          <button id="note-cancel" class="btn btn-secondary">キャンセル</button>
+          <button id="note-save" class="btn btn-primary">保存</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 汎用確認モーダル -->
     <div id="confirm-modal" class="modal">
       <div class="modal-content">
@@ -102,7 +121,7 @@
   <script>
     const _v = 'v=' + Date.now();
     const _scripts = [
-      'modules/utils.js','modules/storage.js','modules/calc.js',
+      'modules/utils.js','modules/storage.js','modules/calc.js','modules/day-notes.js',
       'screens/clock.js','screens/shift-view.js','screens/shift-edit.js',
       'screens/dashboard.js','screens/records.js','screens/payroll.js',
       'screens/staff.js','screens/settings.js','app.js'

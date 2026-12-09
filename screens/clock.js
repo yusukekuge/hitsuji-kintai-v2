@@ -4,6 +4,7 @@ const ClockScreen = (() => {
   let cachedStaff = null;
   let cachedRecords = null;
   let todayLoaded = true; // 今日の打刻をGASから読めたか（読めないときは状態で絞り込まない）
+  let todayNote = '';     // 今日の店のメモ（なければ表示しない）
 
   // 今日の状態ごとに押せる打刻
   const ALLOWED_TYPES = {
@@ -29,12 +30,15 @@ const ClockScreen = (() => {
   async function render() {
     const container = document.getElementById('screen-clock');
     const todayStr = Utils.today();
-    const [staff, today] = await Promise.all([
+    const now = new Date();
+    const [staff, today, notes] = await Promise.all([
       Storage.getStaff(),
-      Storage.getTimeRecordsChecked(todayStr)
+      Storage.getTimeRecordsChecked(todayStr),
+      Storage.getDayNotes(now.getFullYear(), now.getMonth())
     ]);
     const records = today.records;
     todayLoaded = today.loaded;
+    todayNote = notes ? notes.get(todayStr) || '' : '';
     cachedStaff = staff;
     cachedRecords = mergePending(records, todayStr);
 
@@ -120,6 +124,12 @@ const ClockScreen = (() => {
           <div class="time" id="clock-time">${Utils.formatTime(new Date())}</div>
         </div>
       </div>
+
+      ${todayNote ? `
+        <div class="card">
+          <h3 class="card-title">今日の予定</h3>
+          <div class="today-note-text">${Utils.escapeHtml(todayNote)}</div>
+        </div>` : ''}
 
       <div class="card">
         <h3 class="card-title">スタッフ選択</h3>
