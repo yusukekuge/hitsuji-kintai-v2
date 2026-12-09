@@ -1,6 +1,8 @@
 // ===== 画面2：シフト表（閲覧・印刷・PDF） =====
 const ShiftViewScreen = (() => {
   let currentYear, currentMonth;
+  let viewNotes = null; // 表示中の月の店のメモ（Map）。月を切り替えたら別の Map になる
+  let viewYM = null;    // viewNotes の年月 { year, month }（month は 0〜11）
 
   function init() {
     const now = new Date();
@@ -11,11 +13,14 @@ const ShiftViewScreen = (() => {
   async function render() {
     if (currentYear === undefined) init();
     const container = document.getElementById('screen-shift-view');
+    const ym = { year: currentYear, month: currentMonth };
     const [staff, shifts, notes] = await Promise.all([
       Storage.getStaff(),
-      Storage.getShifts(currentYear, currentMonth),
-      Storage.getDayNotes(currentYear, currentMonth)
+      Storage.getShifts(ym.year, ym.month),
+      Storage.getDayNotes(ym.year, ym.month)
     ]);
+    viewNotes = notes;
+    viewYM = ym;
     const daysInMonth = Utils.getDaysInMonth(currentYear, currentMonth);
     const todayStr = Utils.today();
     const titleText = `${currentYear}年${currentMonth + 1}月 シフト表`;
@@ -51,7 +56,7 @@ const ShiftViewScreen = (() => {
               </div>
             `).join('')}
 
-            ${notes ? DayNotes.rowHTML(dateHeaders, notes, false) : ''}
+            ${notes ? DayNotes.rowHTML(dateHeaders, notes, true) : ''}
 
             ${staff.map(s => {
               const staffShifts = {};
@@ -96,12 +101,45 @@ const ShiftViewScreen = (() => {
 
     document.getElementById('sv-pdf').addEventListener('click', exportPDF);
 
-    // 店のメモ：セルが狭いので先頭1行だけ表示し、押すと全文を表示
-    container.querySelectorAll('.note-cell.has-note').forEach(cell => {
-      const open = () => DayNotes.openViewer(cell.dataset.noteDate, notes.get(cell.dataset.noteDate) || '');
+    // 店のメモ：セルには先頭1行だけ。押すと全文が出て、誰でもその日のメモを入力・編集・削除できる
+    container.querySelectorAll('.note-cell').forEach(cell => {
+      const open = () => editNote(container, notes, cell.dataset.noteDate);
       cell.addEventListener('click', open);
       cell.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
     });
+  }
+
+  // その日のメモだけをその場で保存し、そのセルだけを書き換える
+  function editNote(container, notes, date) {
+    const before = notes.get(date) || '';
+    DayNotes.openEditor(date, before, async text => {
+      try {
+        await Storage.saveDayNote(date, text, before);
+      } catch (e) {
+        refreshNotes(container, notes); // ほかの人が先に変えていた場合などに備えて、メモの行だけ読み直す
+        throw e;
+      }
+      if (text) notes.set(date, text); else notes.delete(date);
+      if (viewNotes === notes) updateNoteCell(container, date, text);
+      Utils.showToast(text ? 'メモを保存しました' : 'メモを削除しました', 'success');
+    });
+  }
+
+  function updateNoteCell(container, date, text) {
+    const cell = container.querySelector(`.note-cell[data-note-date="${date}"]`);
+    if (!cell) return;
+    cell.innerHTML = DayNotes.cellInnerHTML(text, true);
+    cell.classList.toggle('has-note', !!text);
+    cell.title = text || 'メモを追加';
+  }
+
+  async function refreshNotes(container, notes) {
+    const { year, month } = viewYM;
+    const fresh = await Storage.getDayNotes(year, month);
+    if (!fresh || viewNotes !== notes) return;
+    notes.clear();
+    fresh.forEach((t, d) => notes.set(d, t));
+    container.querySelectorAll('.note-cell').forEach(cell => updateNoteCell(container, cell.dataset.noteDate, notes.get(cell.dataset.noteDate) || ''));
   }
 
   async function exportPDF() {

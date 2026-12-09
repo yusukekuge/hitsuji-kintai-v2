@@ -49,15 +49,7 @@ const DayNotes = (() => {
     return modal;
   }
 
-  // 見るだけ（シフト表）
-  function openViewer(date, text) {
-    const modal = openModal({ date, text, editable: false });
-    const close = () => { modal.classList.remove('active'); cancel.removeEventListener('click', close); };
-    const cancel = document.getElementById('note-cancel');
-    cancel.addEventListener('click', close);
-  }
-
-  // 入力・編集・削除（シフト作成）。onSave(新しい文面) で保存し、失敗したら画面を開いたままエラーを出す
+  // 入力・編集・削除（シフト作成・シフト表）。onSave(新しい文面) で保存し、失敗したら画面を開いたままエラーを出す
   function openEditor(date, text, onSave) {
     const modal = openModal({ date, text, editable: true });
     const input = document.getElementById('note-input');
@@ -111,5 +103,5 @@ const DayNotes = (() => {
     cancelBtn.addEventListener('click', close);
   }
 
-  return { MAX_LENGTH, normalize, length, firstLine, cellInnerHTML, rowHTML, openViewer, openEditor };
+  return { MAX_LENGTH, normalize, length, firstLine, cellInnerHTML, rowHTML, openEditor };
 })();

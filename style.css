@@ -558,7 +558,7 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .note-cell .note-add { display: block; text-align: center; color: var(--border); font-size: 0.85rem; }
 .note-unavailable { font-size: 0.75rem; color: var(--text-light); text-align: left; }
 /* PDF出力・印刷では全文を出す */
-.pdf-capture .note-cell .note-first { display: none; }
+.pdf-capture .note-cell .note-first, .pdf-capture .note-cell .note-add { display: none; }
 .pdf-capture .note-cell .note-full { display: block; font-size: 9px; }
 @media print {
   .note-cell .note-first, .note-cell .note-add { display: none !important; }
