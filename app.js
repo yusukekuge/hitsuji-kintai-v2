@@ -36,9 +36,9 @@ const App = (() => {
     window.addEventListener('storage', e => {
       if (e.key === Storage.PENDING_KEY) ClockScreen.refreshSyncStatus();
     });
-    // 未送信がある状態でページを閉じようとしたら確認を出す
+    // 未送信の打刻・保存していないシフトがある状態でページを閉じようとしたら確認を出す
     window.addEventListener('beforeunload', e => {
-      if (Storage.getPendingTimeRecords().length > 0) {
+      if (Storage.getPendingTimeRecords().length > 0 || ShiftEditScreen.hasUnsavedChanges()) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -76,6 +76,11 @@ const App = (() => {
   }
 
   async function navigateTo(screenName) {
+    // シフト作成に保存していない変更があれば、ほかの画面へ移る前に確認する
+    if (currentScreen === 'shift-edit' && ShiftEditScreen.hasUnsavedChanges()) {
+      const ok = await Utils.showConfirm('保存していない変更があります', 'シフト作成に保存していない変更があります。保存せずに移動しますか？（変更は破棄されます）');
+      if (!ok) return;
+    }
     if (adminScreens.includes(screenName) && !isAdminAuthenticated) {
       const pin = Storage.getPin();
       if (pin) {

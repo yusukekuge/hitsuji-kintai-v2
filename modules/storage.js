@@ -478,16 +478,80 @@ const Storage = (() => {
     localSet('shifts', all);
   }
 
+  // 旧方式（月を丸ごと送る）。シフト作成画面は使わない。GASモードで失敗したら例外（端末内に黙って保存しない）
   async function saveShiftsBulk(shifts) {
     if (useGas) {
-      try { await gasRequest('saveShiftsBulk', { shifts }); return; }
-      catch (e) { console.warn('GAS saveShiftsBulk failed:', e.message); }
+      await gasRequest('saveShiftsBulk', { shifts });
+      return;
     }
     if (shifts.length === 0) return;
     const prefix = shifts[0].date.substring(0, 7);
     let all = localGet('shifts').filter(s => !s.date.startsWith(prefix));
     all = all.concat(shifts);
     localSet('shifts', all);
+  }
+
+  // ===== シフト作成画面用：読み込み・差分保存・取り消し =====
+  function normalizeShiftList(list) {
+    return (list || []).map(s => ({
+      staffId: String(s.staffId || ''),
+      date: normalizeDateStr(s.date),
+      startTime: String(s.startTime || '').trim(),
+      endTime: String(s.endTime || '').trim()
+    })).filter(s => s.staffId && s.date);
+  }
+
+  // 編集用の読み込み：GASから読めなければ例外（端末内の古い・空のデータで編集させない）
+  async function getShiftsForEdit(year, month) {
+    if (useGas) return normalizeShiftList(await gasRequest('getShifts', { year, month }));
+    const prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+    return normalizeShiftList(localGet('shifts').filter(s => String(s.date).startsWith(prefix)));
+  }
+
+  // 変更したセルだけを保存：changes = [{ staffId, date, before, after }]（before/after は {startTime,endTime} か null）
+  async function saveShiftChanges(month, changes) {
+    if (useGas) {
+      try { return await gasRequest('saveShiftChanges', { month, changes }); }
+      catch (e) { throw toWriteError(e); }
+    }
+    let all = localGet('shifts');
+    changes.forEach(c => {
+      all = all.filter(s => !(String(s.staffId) === c.staffId && s.date === c.date));
+      if (c.after) all.push({ staffId: c.staffId, date: c.date, ...c.after });
+    });
+    localSet('shifts', all);
+    const saveId = Utils.generateId();
+    localSet('shift_changes', localGet('shift_changes').concat(changes.map(c => ({ ...c, month, saveId, changedAt: Utils.now(), kind: 'save' }))));
+    return { saveId, count: changes.length };
+  }
+
+  // その月の直前の保存 { saveId, changedAt, count }。なし・読めないときは null
+  // GASが差分保存に未対応（再デプロイ前）なら { available: false }
+  async function getLastShiftSave(month) {
+    if (useGas) {
+      try { return await gasRequest('getLastShiftSave', { month }); }
+      catch (e) {
+        console.warn('GAS getLastShiftSave failed:', e.message);
+        return /Unknown action/.test(e.message) ? { available: false } : null;
+      }
+    }
+    const list = localGet('shift_changes').filter(c => c.month === month && c.kind === 'save' && !c.undone);
+    if (list.length === 0) return null;
+    const last = list.reduce((a, c) => (c.changedAt > a.changedAt ? c : a));
+    return { saveId: last.saveId, changedAt: last.changedAt, count: list.filter(c => c.saveId === last.saveId).length };
+  }
+
+  async function undoLastShiftSave(month, saveId) {
+    if (useGas) {
+      try { return await gasRequest('undoLastShiftSave', { month, saveId }); }
+      catch (e) { throw toWriteError(e); }
+    }
+    const log = localGet('shift_changes');
+    const rows = log.filter(c => c.saveId === saveId);
+    const res = await saveShiftChanges(month, rows.map(c => ({ staffId: c.staffId, date: c.date, before: c.after, after: c.before })));
+    localSet('shift_changes', localGet('shift_changes').map(c => (
+      c.saveId === saveId ? { ...c, undone: true } : c.saveId === res.saveId ? { ...c, kind: 'undo' } : c)));
+    return { count: rows.length };
   }
 
   // ===== 時給履歴・最低賃金 =====
@@ -642,6 +706,7 @@ const Storage = (() => {
     getPayrollClosed, closePayroll, cancelPayrollClose, getAdjustments, addAdjustment, deleteAdjustment,
     addTimeRecordQueued, flushPendingTimeRecords, getPendingTimeRecords, isSendingPending, onPendingChange, PENDING_KEY,
     getShifts, saveShift, deleteShift, saveShiftsBulk,
+    getShiftsForEdit, saveShiftChanges, getLastShiftSave, undoLastShiftSave,
     getWageHistory, addWageHistory, deleteWageHistory, getMinWages, addMinWage,
     getSetting, setSetting, getPin, setPin, verifyPin,
     exportAllData, importAllData, resetAllData,

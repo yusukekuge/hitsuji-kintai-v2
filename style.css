@@ -534,6 +534,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .adj-draft-label { font-size: 0.8rem; font-weight: 700; color: var(--warning); margin-bottom: 6px; }
 #reason-input { width: 100%; resize: vertical; }
 
+/* ===== シフト作成 ===== */
+.se-placeholder { text-align: center; padding: 40px 0; color: var(--text-light); font-weight: 700; }
+.se-dirty { font-size: 0.85rem; color: var(--warning); font-weight: 700; }
+
 /* ===== 打刻漏れ ===== */
 tr.row-missing td { background: var(--danger-light); }
 .missing-label { color: var(--danger); font-weight: 700; font-size: 0.8rem; }

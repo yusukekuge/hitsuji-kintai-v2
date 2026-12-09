@@ -59,6 +59,7 @@ function initializeSpreadsheet() {
   getHeaderedSheet('payroll_closed', PAYROLL_CLOSED_HEADERS);
   getHeaderedSheet('payroll_adjustments', ADJUSTMENT_HEADERS);
   getHeaderedSheet('record_changes', RECORD_CHANGE_HEADERS);
+  getHeaderedSheet('shift_changes', SHIFT_CHANGE_HEADERS);
 
   Logger.log('初期化完了');
 }
@@ -69,7 +70,7 @@ function doGet(e) {
   if (action === 'ping') {
     return jsonOk({ message: 'pong' });
   }
-  return jsonOk({ message: '勤怠管理システム API is running', version: '3.3' });
+  return jsonOk({ message: '勤怠管理システム API is running', version: '3.4' });
 }
 
 function doPost(e) {
@@ -116,6 +117,12 @@ function doPost(e) {
         return jsonOk(deleteShiftData(body.staffId, body.date));
       case 'saveShiftsBulk':
         return jsonOk(saveShiftsBulkData(body.shifts));
+      case 'saveShiftChanges':
+        return jsonOk(saveShiftChangesData(body.month, body.changes));
+      case 'getLastShiftSave':
+        return jsonOk(getLastShiftSaveData(body.month));
+      case 'undoLastShiftSave':
+        return jsonOk(undoLastShiftSaveData(body.month, body.saveId));
 
       // === 時給履歴・最低賃金 ===
       case 'getWageHistory':
@@ -344,10 +351,162 @@ function deleteTimeRecordData(recordId, change) {
 }
 
 // ===== シフト操作 =====
+// シフトは「変更したセルだけ」を書き換える（saveShiftChanges）。月を丸ごと消して書き直すことはしない
+const SHIFT_HEADERS = ['staffId', 'date', 'startTime', 'endTime'];
+const SHIFT_CHANGE_HEADERS = ['id', 'changedAt', 'month', 'saveId', 'kind', 'staffId', 'date', 'before', 'after', 'undone'];
+
+// 時刻セルが時刻型になっていても 'HH:mm' で読む
+function normalizeShiftTime_(value) {
+  if (value instanceof Date) return Utilities.formatDate(value, 'Asia/Tokyo', 'HH:mm');
+  return String(value === null || value === undefined ? '' : value).trim();
+}
+
+// シフト1セルの値：{ startTime, endTime }。開始・終了とも空なら null（シフトなし）
+function cleanShift_(s) {
+  if (!s) return null;
+  const startTime = String(s.startTime || '').trim().slice(0, 10);
+  const endTime = String(s.endTime || '').trim().slice(0, 10);
+  return startTime || endTime ? { startTime: startTime, endTime: endTime } : null;
+}
+
+function sameShift_(a, b) {
+  a = cleanShift_(a);
+  b = cleanShift_(b);
+  if (!a || !b) return !a && !b;
+  return a.startTime === b.startTime && a.endTime === b.endTime;
+}
+
+function readShiftRows_(sheet) {
+  const data = sheet.getDataRange().getValues();
+  const rows = [];
+  for (let i = 1; i < data.length; i++) {
+    rows.push({
+      row: i + 1,
+      staffId: String(data[i][0]),
+      date: normalizeDateStr(data[i][1]),
+      startTime: normalizeShiftTime_(data[i][2]),
+      endTime: normalizeShiftTime_(data[i][3])
+    });
+  }
+  return rows;
+}
+
 function getShiftsData(year, month) {
   const prefix = year + '-' + String(Number(month) + 1).padStart(2, '0');
-  const sheet = getSheet('shifts');
-  return sheetToArray(sheet).filter(s => String(s.date).startsWith(prefix));
+  return readShiftRows_(getSheet('shifts'))
+    .filter(s => s.date.indexOf(prefix) === 0)
+    .map(s => ({ staffId: s.staffId, date: s.date, startTime: s.startTime, endTime: s.endTime }));
+}
+
+// 変更したセルだけを反映する（ロック内で呼ぶこと）
+// changes: [{ staffId, date, before, after }]。before は画面が読み込んだときの値、after は新しい値（null＝削除）
+// 今のシートの値が before と違うセルが1つでもあれば、何も書き換えずにエラー（古い画面からの上書きを防ぐ）
+function applyShiftChanges_(month, changes, kind) {
+  if (!/^\d{4}-\d{2}$/.test(String(month || ''))) throw new Error('月が正しくありません');
+  if (!Array.isArray(changes) || changes.length === 0) return { saveId: '', count: 0 };
+  const seen = {};
+  let list = changes.map(c => {
+    const staffId = String((c && c.staffId) || '');
+    const date = normalizeDateStr(c && c.date);
+    if (!staffId || !date || date.indexOf(month) !== 0) throw new Error('シフトの日付・スタッフが正しくありません');
+    const key = staffId + '|' + date;
+    if (seen[key]) throw new Error('同じセルが2回送られました');
+    seen[key] = true;
+    return { key: key, staffId: staffId, date: date, before: cleanShift_(c.before), after: cleanShift_(c.after) };
+  });
+
+  const sheet = getHeaderedSheet('shifts', SHIFT_HEADERS);
+  const byKey = {};
+  readShiftRows_(sheet).forEach(r => { (byKey[r.staffId + '|' + r.date] = byKey[r.staffId + '|' + r.date] || []).push(r); });
+  // 画面と同じく、同じセルに行が複数あるときは最後の行を「今の値」とする
+  const currentOf = key => { const rs = byKey[key]; return rs ? cleanShift_(rs[rs.length - 1]) : null; };
+
+  // すでに新しい値になっているセル（途中で失敗した保存のやり直しなど）は書き換え不要
+  const requested = list.length;
+  list = list.filter(c => !sameShift_(currentOf(c.key), c.after));
+  const conflicts = list.filter(c => !sameShift_(currentOf(c.key), c.before));
+  if (conflicts.length > 0) {
+    throw new Error('ほかの画面・端末で先に変更されたセルがあります（' + conflicts.length + '件：' +
+      conflicts.slice(0, 3).map(c => c.date.slice(5)).join('、') + (conflicts.length > 3 ? ' など' : '') +
+      '）。何も保存していません。画面を読み直してから、もう一度入力してください');
+  }
+  if (list.length === 0) return { saveId: '', count: requested };
+
+  // 変更前の内容を先に shift_changes へ残す
+  const saveId = Utilities.getUuid();
+  const now = new Date().toISOString();
+  appendTextRows(getHeaderedSheet('shift_changes', SHIFT_CHANGE_HEADERS), list.map(c => [
+    Utilities.getUuid(), now, month, saveId, kind, c.staffId, c.date,
+    c.before ? JSON.stringify(c.before) : '', c.after ? JSON.stringify(c.after) : '', ''
+  ]));
+
+  try {
+    // 変更（行番号は削除より前に使う）
+    list.filter(c => c.after && byKey[c.key]).forEach(c => {
+      byKey[c.key].forEach(r => {
+        sheet.getRange(r.row, 1, 1, 4).setNumberFormat('@').setValues([[c.staffId, c.date, c.after.startTime, c.after.endTime]]);
+      });
+    });
+    // 削除（下の行から）
+    const deleteRows = [];
+    list.filter(c => !c.after && byKey[c.key]).forEach(c => byKey[c.key].forEach(r => deleteRows.push(r.row)));
+    deleteRows.sort((a, b) => b - a).forEach(row => sheet.deleteRow(row));
+    // 追加
+    appendTextRows(sheet, list.filter(c => c.after && !byKey[c.key]).map(c => [c.staffId, c.date, c.after.startTime, c.after.endTime]));
+  } catch (e) {
+    // 途中で失敗した保存は「直前の保存」として取り消しの対象にしない（できる範囲で印をつける）
+    try { markShiftSave_(saveId, 'kind', 'failed'); } catch (e2) { /* 印をつけられなくても元のエラーを返す */ }
+    throw e;
+  }
+
+  return { saveId: saveId, count: requested, applied: list.length };
+}
+
+// shift_changes の、ある保存の行すべてに値を書く（kind / undone）
+function markShiftSave_(saveId, column, value) {
+  const sheet = getHeaderedSheet('shift_changes', SHIFT_CHANGE_HEADERS);
+  const data = sheet.getDataRange().getValues();
+  const idCol = SHIFT_CHANGE_HEADERS.indexOf('saveId');
+  const col = SHIFT_CHANGE_HEADERS.indexOf(column) + 1;
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][idCol]) === String(saveId)) sheet.getRange(i + 1, col).setNumberFormat('@').setValue(value);
+  }
+}
+
+function saveShiftChangesData(month, changes) {
+  return withLock(() => applyShiftChanges_(month, changes, 'save'));
+}
+
+// その月の「直前の保存」（取り消していない保存のうち一番新しいもの）
+function findLastShiftSave_(month) {
+  const groups = {};
+  sheetToArray(getHeaderedSheet('shift_changes', SHIFT_CHANGE_HEADERS)).forEach(r => {
+    if (normalizePayMonth(r.month) !== month || String(r.undone) === '1') return;
+    if (r.kind !== 'save' && r.kind !== 'bulk') return;
+    const g = groups[r.saveId] = groups[r.saveId] || { saveId: String(r.saveId), changedAt: String(r.changedAt), rows: [] };
+    g.rows.push({ staffId: String(r.staffId), date: normalizeDateStr(r.date), before: parseJsonCell_(r.before), after: parseJsonCell_(r.after) });
+  });
+  return Object.keys(groups).map(k => groups[k]).reduce((a, g) => (!a || g.changedAt > a.changedAt ? g : a), null);
+}
+
+function getLastShiftSaveData(month) {
+  const last = findLastShiftSave_(normalizePayMonth(month));
+  return last ? { saveId: last.saveId, changedAt: last.changedAt, count: last.rows.length } : null;
+}
+
+// 直前の保存を取り消す：その保存の「変更後」が今も残っているセルを「変更前」に戻す
+// （取り消し後に別の保存で変わったセルがあれば、何もせずにエラー）
+function undoLastShiftSaveData(month, saveId) {
+  const m = normalizePayMonth(month);
+  return withLock(() => {
+    const last = findLastShiftSave_(m);
+    if (!last) throw new Error('取り消せる保存がありません');
+    if (saveId && last.saveId !== String(saveId)) throw new Error('画面を開いたあとに別の保存がありました。画面を読み直してください');
+    const result = applyShiftChanges_(m, last.rows.map(r => ({ staffId: r.staffId, date: r.date, before: r.after, after: r.before })), 'undo');
+    markShiftSave_(last.saveId, 'undone', '1');
+    // applied：実際に元に戻したセル数（0＝その保存はシートに反映されていなかった）
+    return { count: result.applied || 0, undoneSaveId: last.saveId };
+  });
 }
 
 function saveShiftData(shift) {
@@ -386,30 +545,24 @@ function deleteShiftData(staffId, date) {
   return 'ok';
 }
 
+// 旧画面（再読み込み前のタブ）からの保存：月を消して書き直すのをやめ、
+// 送られたセルの追加・変更だけを反映する（削除はしない＝シフトが消えることはない）
 function saveShiftsBulkData(shifts) {
   if (!shifts || shifts.length === 0) return 'ok';
-
-  const prefix = shifts[0].date.substring(0, 7); // "YYYY-MM"
-  const sheet = getSheet('shifts');
-  const data = sheet.getDataRange().getValues();
-
-  // 該当月の既存データを削除（逆順で削除）
-  for (let i = data.length - 1; i >= 1; i--) {
-    if (formatCellValue(data[i][1]).startsWith(prefix)) {
-      sheet.deleteRow(i + 1);
-    }
-  }
-
-  // 新しいデータを追加（テキスト形式で書き込み）
-  shifts.forEach(sh => {
-    const newRow = sheet.getLastRow() + 1;
-    const row = [sh.staffId, sh.date, sh.startTime || '', sh.endTime || ''];
-    const range = sheet.getRange(newRow, 1, 1, row.length);
-    range.setNumberFormat('@');
-    range.setValues([row]);
+  return withLock(() => {
+    const month = normalizeDateStr(shifts[0].date).slice(0, 7);
+    const current = {};
+    readShiftRows_(getHeaderedSheet('shifts', SHIFT_HEADERS)).forEach(r => { current[r.staffId + '|' + r.date] = r; });
+    const changes = shifts
+      .filter(sh => normalizeDateStr(sh.date).indexOf(month) === 0)
+      .map(sh => {
+        const date = normalizeDateStr(sh.date);
+        return { staffId: String(sh.staffId), date: date, before: cleanShift_(current[sh.staffId + '|' + date]), after: cleanShift_(sh) };
+      })
+      .filter(c => c.after && !sameShift_(c.before, c.after));
+    applyShiftChanges_(month, changes, 'bulk');
+    return 'ok';
   });
-
-  return 'ok';
 }
 
 // ===== 時給履歴・最低賃金 =====
