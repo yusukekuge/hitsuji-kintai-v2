@@ -49,6 +49,30 @@ const DayNotes = (() => {
     return modal;
   }
 
+  let historyToken = 0;
+
+  // 変更履歴の一覧（新しい順）。list が null なら読めなかった旨を出す
+  function renderHistory(el, list, current, onRestore) {
+    const actionLabels = { add: '追加', update: '変更', delete: '削除' };
+    const show = t => (t ? Utils.escapeHtml(t).replace(/\n/g, '<br>') : '<span class="note-history-none">（メモなし）</span>');
+    let body;
+    if (list === null) body = '<div class="note-history-empty">履歴を読み込めませんでした（GASの再デプロイ前の可能性があります）</div>';
+    else if (list.length === 0) body = '<div class="note-history-empty">変更履歴はまだありません</div>';
+    else {
+      body = list.map((h, i) => `
+        <div class="note-history-item">
+          <div class="note-history-head">${Utils.formatDateTime(h.changedAt)}　${actionLabels[h.action] || ''}</div>
+          <div>変更前：${show(h.before)}</div>
+          <div>変更後：${show(h.after)}</div>
+          ${normalize(h.before) !== current ? `<button type="button" class="btn btn-sm btn-secondary note-restore" data-i="${i}">変更前の内容に戻す</button>` : ''}
+        </div>`).join('');
+    }
+    el.innerHTML = `<div class="note-history-title">変更履歴</div>${body}`;
+    el.querySelectorAll('.note-restore').forEach(btn => {
+      btn.addEventListener('click', () => onRestore(list[Number(btn.dataset.i)], btn));
+    });
+  }
+
   // 入力・編集・削除（シフト作成・シフト表）。onSave(新しい文面) で保存し、失敗したら画面を開いたままエラーを出す
   function openEditor(date, text, onSave) {
     const modal = openModal({ date, text, editable: true });
@@ -68,12 +92,14 @@ const DayNotes = (() => {
     input.focus();
 
     const showError = msg => { error.textContent = msg; error.style.display = 'block'; };
+    const allButtons = () => [saveBtn, deleteBtn, cancelBtn, ...document.querySelectorAll('#note-history .note-restore')];
     async function submit(newText, btn) {
       if (length(newText) > MAX_LENGTH) { showError(`メモは${MAX_LENGTH}文字までです（今 ${length(newText)}文字）`); return; }
       if (normalize(newText) === normalize(text)) { close(); return; }
       error.style.display = 'none';
       Utils.btnLoading(btn, true);
-      [saveBtn, deleteBtn, cancelBtn].forEach(b => { b.disabled = true; });
+      const buttons = allButtons();
+      buttons.forEach(b => { b.disabled = true; });
       try {
         await onSave(normalize(newText));
         close();
@@ -81,9 +107,22 @@ const DayNotes = (() => {
         showError('保存できませんでした：' + e.message);
       } finally {
         Utils.btnLoading(btn, false);
-        [saveBtn, deleteBtn, cancelBtn].forEach(b => { b.disabled = false; });
+        buttons.forEach(b => { b.disabled = false; });
       }
     }
+
+    // 変更履歴：間違えて消した・書き換えたときに、変更前の内容に戻せる
+    const historyEl = document.getElementById('note-history');
+    const token = ++historyToken;
+    historyEl.innerHTML = '<div class="note-history-title">変更履歴</div><div class="note-history-empty">読み込み中…</div>';
+    Storage.getDayNoteHistory(date).then(list => {
+      if (token !== historyToken) return; // 別の日の画面を開き直していたら捨てる
+      renderHistory(historyEl, list, normalize(text), async (entry, btn) => {
+        const ok = await Utils.showConfirm('メモを戻す',
+          `${Utils.formatDateTime(entry.changedAt)}の変更の前の内容に戻します。\n\n${entry.before || '（メモなし）'}\n\nよろしいですか？`);
+        if (ok) submit(entry.before, btn);
+      });
+    });
     const onInput = () => updateCount();
     const onSaveClick = () => submit(input.value, saveBtn);
     const onDeleteClick = async () => {

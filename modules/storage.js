@@ -517,6 +517,15 @@ const Storage = (() => {
     return { date, text };
   }
 
+  // その日のメモの変更履歴（新しい順）。読めないとき（GAS再デプロイ前・通信エラー）は null
+  async function getDayNoteHistory(date) {
+    if (useGas) {
+      try { return await gasRequest('getDayNoteHistory', { date }); }
+      catch (e) { console.warn('GAS getDayNoteHistory failed:', e.message); return null; }
+    }
+    return [];
+  }
+
   // ===== シフト作成画面用：読み込み・差分保存・取り消し =====
   function normalizeShiftList(list) {
     return (list || []).map(s => ({
@@ -733,7 +742,7 @@ const Storage = (() => {
     addTimeRecordQueued, flushPendingTimeRecords, getPendingTimeRecords, isSendingPending, onPendingChange, PENDING_KEY,
     getShifts, saveShift, deleteShift, saveShiftsBulk,
     getShiftsForEdit, saveShiftChanges, getLastShiftSave, undoLastShiftSave,
-    getDayNotes, saveDayNote,
+    getDayNotes, saveDayNote, getDayNoteHistory,
     getWageHistory, addWageHistory, deleteWageHistory, getMinWages, addMinWage,
     getSetting, setSetting, getPin, setPin, verifyPin,
     exportAllData, importAllData, resetAllData,

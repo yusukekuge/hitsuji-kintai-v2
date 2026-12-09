@@ -61,6 +61,7 @@ function initializeSpreadsheet() {
   getHeaderedSheet('record_changes', RECORD_CHANGE_HEADERS);
   getHeaderedSheet('shift_changes', SHIFT_CHANGE_HEADERS);
   getHeaderedSheet('day_notes', DAY_NOTE_HEADERS);
+  getHeaderedSheet('day_note_changes', DAY_NOTE_CHANGE_HEADERS);
 
   Logger.log('初期化完了');
 }
@@ -71,7 +72,7 @@ function doGet(e) {
   if (action === 'ping') {
     return jsonOk({ message: 'pong' });
   }
-  return jsonOk({ message: '勤怠管理システム API is running', version: '3.5' });
+  return jsonOk({ message: '勤怠管理システム API is running', version: '3.6' });
 }
 
 function doPost(e) {
@@ -130,6 +131,8 @@ function doPost(e) {
         return jsonOk(getDayNotesData(body.year, body.month));
       case 'saveDayNote':
         return jsonOk(saveDayNoteData(body.date, body.text, body.before));
+      case 'getDayNoteHistory':
+        return jsonOk(getDayNoteHistoryData(body.date));
 
       // === 時給履歴・最低賃金 ===
       case 'getWageHistory':
@@ -1015,7 +1018,25 @@ function weeklyBackup() {
 // ===== 日ごとのメモ（店の予定） =====
 // day_notes シートに1日1件。保存はその日の行だけを書き換える（月全体を消して書き直さない）
 const DAY_NOTE_HEADERS = ['id', 'date', 'text', 'createdAt', 'updatedAt'];
+const DAY_NOTE_CHANGE_HEADERS = ['id', 'changedAt', 'date', 'action', 'before', 'after'];
 const DAY_NOTE_MAX_LENGTH = 100;
+const DAY_NOTE_HISTORY_LIMIT = 20;
+
+// その日のメモの変更履歴（新しい順に最大20件）
+function getDayNoteHistoryData(date) {
+  const day = normalizeDateStr(date);
+  if (!day) throw new Error('日付が正しくありません');
+  const data = getHeaderedSheet('day_note_changes', DAY_NOTE_CHANGE_HEADERS).getDataRange().getValues();
+  const list = [];
+  for (let i = 1; i < data.length; i++) {
+    if (normalizeDateStr(data[i][2]) !== day) continue;
+    list.push({
+      changedAt: String(data[i][1] || ''), date: day, action: String(data[i][3] || ''),
+      before: normalizeNoteText_(data[i][4]), after: normalizeNoteText_(data[i][5])
+    });
+  }
+  return list.sort((a, b) => (a.changedAt < b.changedAt ? 1 : -1)).slice(0, DAY_NOTE_HISTORY_LIMIT);
+}
 
 // 改行は \n にそろえる。長さは1文字ずつ（改行も1文字）で数える
 function normalizeNoteText_(text) {
@@ -1057,7 +1078,12 @@ function saveDayNoteData(date, text, before) {
     if (current !== normalizeNoteText_(before)) {
       throw new Error('ほかの画面・端末で先にこの日のメモが変更されています。何も保存していません。画面を読み直してください');
     }
+    if (current === value) return { date: day, text: value };
     const now = new Date().toISOString();
+    // 変更前・変更後を先に day_note_changes へ残す（間違えて消した・書き換えたときに戻せるように）
+    appendTextRows(getHeaderedSheet('day_note_changes', DAY_NOTE_CHANGE_HEADERS), [[
+      Utilities.getUuid(), now, day, !current ? 'add' : !value ? 'delete' : 'update', current, value
+    ]]);
     if (!value) {
       rows.map(n => n.row).sort((a, b) => b - a).forEach(row => sheet.deleteRow(row));
       return { date: day, text: '' };

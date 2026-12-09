@@ -577,6 +577,13 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 #note-input { width: 100%; resize: vertical; }
 .note-counter { text-align: right; font-size: 0.8rem; color: var(--text-light); }
 .note-counter.over { color: var(--danger); font-weight: 700; }
+.note-history { margin-top: 10px; max-height: 220px; overflow-y: auto; border-top: 1px solid var(--border); padding-top: 8px; font-size: 0.8rem; text-align: left; }
+.note-history-title { font-weight: 700; margin-bottom: 4px; }
+.note-history-empty { color: var(--text-light); }
+.note-history-item { padding: 6px 0; border-bottom: 1px dashed var(--border); }
+.note-history-head { color: var(--text-light); }
+.note-history-none { color: var(--text-light); }
+.note-history-item .note-restore { margin-top: 4px; }
 .today-note-text { white-space: pre-wrap; font-size: 1rem; line-height: 1.7; }
 
 /* ===== シフト作成 ===== */
