@@ -219,7 +219,32 @@ const Utils = (() => {
     });
   }
 
+  // 外部のスクリプトを必要になったときに読み込む（同じURLは1回だけ）。失敗したら次に押したときに読み直す
+  const scriptPromises = {};
+  function loadScript(src) {
+    if (!scriptPromises[src]) {
+      scriptPromises[src] = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = () => resolve();
+        s.onerror = () => { delete scriptPromises[src]; s.remove(); reject(new Error('PDF作成用のファイルを読み込めませんでした（通信エラー）')); };
+        document.head.appendChild(s);
+      });
+    }
+    return scriptPromises[src];
+  }
+
+  // PDF出力用（jsPDF・html2canvas）。アプリを開くたびには読み込まず、PDFのボタンを押したときに初めて読み込む
+  const PDF_LIBS = [
+    'https://unpkg.com/jspdf@2.5.2/dist/jspdf.umd.min.js',
+    'https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js'
+  ];
+  function loadPdfLibs() {
+    return Promise.all(PDF_LIBS.map(loadScript));
+  }
+
   return {
+    loadScript, loadPdfLibs,
     formatDate, formatDateJP, formatTime, formatDateTime,
     timeToDate, minutesToHM, minutesToHMJP, formatCurrency,
     generateId, getDaysInMonth, getDayOfWeek, DAY_NAMES,

@@ -27,22 +27,49 @@ const ClockScreen = (() => {
       : '休憩中ではありません。休憩開始を押し忘れた場合は、店長に伝えてください';
   }
 
+  // スタッフ・今日の打刻・今日のメモを、GASへの1回の問い合わせで読む
+  // 通信できないときは、前回読んだスタッフ一覧で打刻できるようにする（打刻は未送信キューへ）。
+  // スタッフを一度も読めていないときは、空の画面ではなくエラーと「再読み込み」を出す
   async function render() {
     const container = document.getElementById('screen-clock');
     const todayStr = Utils.today();
-    const now = new Date();
-    const [staff, today, notes] = await Promise.all([
-      Storage.getStaff(),
-      Storage.getTimeRecordsChecked(todayStr),
-      Storage.getDayNotes(now.getFullYear(), now.getMonth())
-    ]);
-    const records = today.records;
-    todayLoaded = today.loaded;
-    todayNote = notes ? notes.get(todayStr) || '' : '';
-    cachedStaff = staff;
-    cachedRecords = mergePending(records, todayStr);
+    let data;
+    try {
+      data = await Storage.getClockData(todayStr);
+    } catch (e) {
+      console.warn('打刻画面の読み込みに失敗しました:', e.message);
+      cachedStaff = null;
+      cachedRecords = null;
+      renderLoadError(container, e);
+      return;
+    }
+    todayLoaded = data.loaded;
+    todayNote = data.note || '';
+    cachedStaff = data.staff;
+    cachedRecords = mergePending(data.records, todayStr);
 
-    renderUI(container, staff, cachedRecords, todayStr);
+    renderUI(container, data.staff, cachedRecords, todayStr);
+  }
+
+  function renderLoadError(container, e) {
+    container.innerHTML = `
+      <div id="clock-sync-status">${renderSyncStatusHTML()}</div>
+      <div class="card">
+        <div class="clock-display">
+          <div class="date">${Utils.formatDateJP(new Date())}</div>
+          <div class="time" id="clock-time">${Utils.formatTime(new Date())}</div>
+        </div>
+      </div>
+      <div class="card sv-error" role="alert">
+        <p class="sv-error-title">スタッフを読み込めませんでした（通信エラー）</p>
+        <p class="sv-error-detail">${Utils.escapeHtml(e && e.message ? e.message : '')}</p>
+        <button class="btn btn-primary" id="clock-reload-btn">再読み込み</button>
+      </div>
+    `;
+    document.getElementById('clock-reload-btn').addEventListener('click', function() {
+      Utils.withLoading(this, render);
+    });
+    bindSyncStatusEvents();
   }
 
   // 未送信キューの打刻を当日分の表示に合流させる（GASにまだない打刻も状態に反映する）
@@ -206,9 +233,18 @@ const ClockScreen = (() => {
 
   // 未送信キューの状態が変わったときに呼ばれる（app.js から）
   // 送信済みになった打刻も表示に残るよう、キューの打刻をキャッシュへ取り込んでから描画する
+  let reloading = false;
   function refreshSyncStatus() {
     const container = document.getElementById('screen-clock');
-    if (!container || !cachedStaff || !cachedRecords) return;
+    if (!container) return;
+    if (!cachedStaff || !cachedRecords) {
+      // スタッフを読めずエラーを表示している間は、30秒ごと・通信が戻ったときに読み直す
+      if (container.querySelector('#clock-reload-btn') && !Storage.isSendingPending() && !reloading) {
+        reloading = true;
+        render().finally(() => { reloading = false; });
+      }
+      return;
+    }
     // 今日の打刻を読めていなかった場合は、送信が終わったところで読み直す（通信が戻れば状態の絞り込みも戻る）
     if (!todayLoaded && !Storage.isSendingPending()) {
       render();

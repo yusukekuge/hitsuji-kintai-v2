@@ -590,6 +590,31 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .se-placeholder { text-align: center; padding: 40px 0; color: var(--text-light); font-weight: 700; }
 .se-dirty { font-size: 0.85rem; color: var(--warning); font-weight: 700; }
 
+/* ===== シフト表の読み込み状態 ===== */
+.sv-table-wrap { position: relative; min-height: 160px; }
+.sv-overlay {
+  position: absolute; inset: 0; z-index: 5;
+  display: flex; align-items: flex-start; justify-content: center; gap: 10px;
+  padding-top: 48px;
+  background: rgba(255, 255, 255, 0.7);
+  font-weight: 700; color: var(--text);
+}
+.sv-overlay[hidden] { display: none; }
+.sv-spinner {
+  width: 22px; height: 22px;
+  border: 3px solid var(--border);
+  border-top: 3px solid var(--primary);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+.sv-dim { opacity: 0.35; pointer-events: none; }
+.sv-status { min-height: 20px; margin: -8px 0 6px; font-size: 0.8rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sv-updating { color: var(--text-light); }
+.sv-stale { color: var(--danger); font-weight: 700; }
+.sv-error { text-align: center; padding: 32px 12px; }
+.sv-error-title { color: var(--danger); font-weight: 700; font-size: 1rem; margin-bottom: 6px; }
+.sv-error-detail { color: var(--text-light); font-size: 0.8rem; margin-bottom: 14px; word-break: break-all; }
+
 /* ===== 打刻漏れ ===== */
 tr.row-missing td { background: var(--danger-light); }
 .missing-label { color: var(--danger); font-weight: 700; font-size: 0.8rem; }

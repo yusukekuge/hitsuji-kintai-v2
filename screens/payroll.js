@@ -651,6 +651,8 @@ const PayrollScreen = (() => {
 
   async function generateSinglePayslipPDF(p, period) {
     Utils.showToast('PDF生成中...', '');
+    // jsPDF・html2canvas は最初にPDFを作るときに読み込む
+    try { await Utils.loadPdfLibs(); } catch (e) { Utils.showToast(e.message, 'error'); return; }
     const canvas = await payslipToCanvas(p.staffId);
     if (!canvas) { Utils.showToast('明細が見つかりません', 'error'); return; }
     const { jsPDF } = window.jspdf;
@@ -665,6 +667,8 @@ const PayrollScreen = (() => {
   async function generateAllPayslipsPDF(payrolls, period) {
     if (payrolls.length === 0) { Utils.showToast('出力するデータがありません', 'error'); return; }
     Utils.showToast('PDF生成中...', '');
+    // jsPDF・html2canvas は最初にPDFを作るときに読み込む
+    try { await Utils.loadPdfLibs(); } catch (e) { Utils.showToast(e.message, 'error'); return; }
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF('p', 'mm', 'a4');
     const halfH = 297 / 2;

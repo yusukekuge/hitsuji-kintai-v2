@@ -10,8 +10,11 @@
 // ===== 設定 =====
 const SS_ID = '1yLa_vbXhjDK2AkduL6gVzJQp3GlBQ7R_ENSpgLKkCbk'; // ← スプレッドシートIDを設定
 
+// 1回の実行の中では同じスプレッドシートを使い回す（まとめて返す処理で何度も開かないように）
+let spreadsheet_ = null;
 function getSpreadsheet() {
-  return SpreadsheetApp.openById(SS_ID);
+  if (!spreadsheet_) spreadsheet_ = SpreadsheetApp.openById(SS_ID);
+  return spreadsheet_;
 }
 
 function getSheet(name) {
@@ -72,7 +75,7 @@ function doGet(e) {
   if (action === 'ping') {
     return jsonOk({ message: 'pong' });
   }
-  return jsonOk({ message: '勤怠管理システム API is running', version: '3.6' });
+  return jsonOk({ message: '勤怠管理システム API is running', version: '3.7' });
 }
 
 function doPost(e) {
@@ -83,6 +86,12 @@ function doPost(e) {
     switch (action) {
       case 'ping':
         return jsonOk({ message: 'pong' });
+
+      // === 画面ごとにまとめて返す（問い合わせを1回にする） ===
+      case 'getShiftViewData':
+        return jsonOk(getShiftViewData(body.year, body.month));
+      case 'getClockData':
+        return jsonOk(getClockData(body.date));
 
       // === スタッフ ===
       case 'getStaff':
@@ -1098,4 +1107,27 @@ function saveDayNoteData(date, text, before) {
     appendTextRows(sheet, [[Utilities.getUuid(), day, value, now, now]]);
     return { date: day, text: value, updatedAt: now };
   });
+}
+
+// ===== 画面ごとにまとめて返す（読み取りのみ） =====
+// シフト表：スタッフ・その月のシフト・その月の店のメモを1回で返す。
+// 中身は getStaff / getShifts / getDayNotes と同じ。メモだけ読めないときは notes: null（シフトは表示できるように）
+function getShiftViewData(year, month) {
+  let notes = null;
+  try { notes = getDayNotesData(year, month); } catch (e) { notes = null; }
+  return { staff: getStaffData(), shifts: getShiftsData(year, month), notes: notes };
+}
+
+// 打刻画面：スタッフ・今日の打刻・今日の店のメモを1回で返す。
+// 中身は getStaff / getTimeRecords / getDayNotes と同じ。メモだけ読めないときは note: null
+function getClockData(date) {
+  const day = normalizeDateStr(date);
+  if (!day) throw new Error('日付が正しくありません');
+  let note = null;
+  try {
+    const parts = day.split('-');
+    const list = getDayNotesData(Number(parts[0]), Number(parts[1]) - 1).filter(n => n.date === day);
+    note = list.length ? list[list.length - 1].text : '';
+  } catch (e) { note = null; }
+  return { staff: getStaffData(), records: getTimeRecordsData(date), note: note };
 }

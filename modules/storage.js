@@ -447,13 +447,122 @@ const Storage = (() => {
   }
 
   // ===== シフト =====
+  // GASモードで読めなければ例外（端末内の空のデータで「シフトが空の表」を出さない）
   async function getShifts(year, month) {
-    if (useGas) {
-      try { return await gasRequest('getShifts', { year, month }); }
-      catch (e) { console.warn('GAS getShifts failed:', e.message); }
-    }
+    if (useGas) return await gasRequest('getShifts', { year, month });
     const prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
     return localGet('shifts').filter(s => s.date.startsWith(prefix));
+  }
+
+  // ===== 画面ごとにまとめて読む（GASへの問い合わせを1回にする） =====
+  const isUnknownAction = e => e && e.fromGas && /Unknown action/.test(e.message);
+
+  function rememberStaff(list) {
+    _staffCache = list;
+    _staffCacheTime = Date.now();
+    try { localSet('gas_staff_cache', list); } catch { /* 保存できなくても続行 */ }
+  }
+
+  function notesToMap(list) {
+    return new Map((list || [])
+      .map(n => [normalizeDateStr(n.date), String(n.text || '').replace(/\r\n?/g, '\n').trim()])
+      .filter(([d, t]) => d && t));
+  }
+
+  // シフト表用：{ staff, shifts, notes }（notes は Map。メモだけ読めないときは null）
+  // GASから読めなければ例外（端末内の空のデータで代わりに表示しない）
+  async function fetchShiftView(year, month) {
+    let data;
+    if (useGas) {
+      try {
+        const raw = await gasRequest('getShiftViewData', { year, month });
+        const staff = normalizeStaff(raw.staff || []);
+        rememberStaff(staff);
+        data = { staff: staff.filter(s => s.active !== false), shifts: normalizeShiftList(raw.shifts), notes: raw.notes ? notesToMap(raw.notes) : null };
+      } catch (e) {
+        if (!isUnknownAction(e)) throw e;
+        // GASの再デプロイ前：今までどおり別々に読む（ただしシフトとスタッフは読めなければ例外）
+        const [rawStaff, shifts, notes] = await Promise.all([gasRequest('getStaff'), gasRequest('getShifts', { year, month }), getDayNotes(year, month)]);
+        const staff = normalizeStaff(rawStaff);
+        rememberStaff(staff);
+        data = { staff: staff.filter(s => s.active !== false), shifts: normalizeShiftList(shifts), notes };
+      }
+    } else {
+      const prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+      data = {
+        staff: localGet('staff').filter(s => s.active !== false),
+        shifts: normalizeShiftList(localGet('shifts').filter(s => String(s.date).startsWith(prefix))),
+        notes: notesToMap(localGet('day_notes').filter(n => String(n.date).startsWith(prefix)))
+      };
+    }
+    writeShiftViewCache(year, month, data);
+    return data;
+  }
+
+  // 一度読み込んだ月を端末に覚えておく（次に開いたときにすぐ表示し、裏で最新を読み直す）
+  const SHIFT_VIEW_CACHE_KEY = 'shift_view_cache';
+  const SHIFT_VIEW_CACHE_MAX = 12; // 覚えておく月数
+  const ymKeyOf = (year, month) => `${year}-${String(month + 1).padStart(2, '0')}`;
+
+  function readShiftViewCacheAll() {
+    try { return JSON.parse(localStorage.getItem(SHIFT_VIEW_CACHE_KEY)) || {}; } catch { return {}; }
+  }
+
+  // { staff, shifts, notes(Map|null), savedAt } か null
+  function getShiftViewCached(year, month) {
+    const entry = readShiftViewCacheAll()[ymKeyOf(year, month)];
+    if (!entry || !Array.isArray(entry.staff) || !Array.isArray(entry.shifts)) return null;
+    return { staff: entry.staff, shifts: entry.shifts, notes: entry.notes ? new Map(entry.notes) : null, savedAt: entry.savedAt || 0 };
+  }
+
+  function writeShiftViewCache(year, month, data) {
+    try {
+      const all = readShiftViewCacheAll();
+      // スタッフは表に出す名前だけを覚える（時給などは端末に残さない）
+      all[ymKeyOf(year, month)] = { staff: data.staff.map(st => ({ id: st.id, name: st.name })), shifts: data.shifts, notes: data.notes ? Array.from(data.notes.entries()) : null, savedAt: Date.now() };
+      const keys = Object.keys(all).sort((a, b) => (all[b].savedAt || 0) - (all[a].savedAt || 0));
+      keys.slice(SHIFT_VIEW_CACHE_MAX).forEach(k => { delete all[k]; });
+      localStorage.setItem(SHIFT_VIEW_CACHE_KEY, JSON.stringify(all));
+    } catch { /* 端末に保存できなくても表示は続ける */ }
+  }
+
+  // シフト・メモを保存したら、その月の覚えている内容を捨てる（次は必ず読み直す）
+  function invalidateShiftViewCache(monthKey) {
+    try {
+      const all = readShiftViewCacheAll();
+      if (!all[monthKey]) return;
+      delete all[monthKey];
+      localStorage.setItem(SHIFT_VIEW_CACHE_KEY, JSON.stringify(all));
+    } catch { /* noop */ }
+  }
+
+  // 打刻画面用：{ staff, records, note, loaded }
+  // 今日の打刻を読めなかったときは loaded:false（打刻の状態で絞り込まない）。スタッフは前回GASから読んだ一覧で代用する。
+  // スタッフを一度も読めていない（端末に何もない）ときは例外（空の画面を出さない）
+  async function getClockData(date) {
+    if (useGas) {
+      try {
+        const raw = await gasRequest('getClockData', { date });
+        const staff = normalizeStaff(raw.staff || []);
+        rememberStaff(staff);
+        return { staff: staff.filter(s => s.active !== false), records: raw.records || [], note: raw.note || '', loaded: true };
+      } catch (e) {
+        if (isUnknownAction(e)) {
+          // GASの再デプロイ前：今までどおり別々に読む
+          const [y, m] = date.split('-').map(Number);
+          const [staff, today, notes] = await Promise.all([getStaff(), getTimeRecordsChecked(date), getDayNotes(y, m - 1)]);
+          if (staff.length === 0 && !today.loaded) throw new Error('スタッフを読み込めませんでした');
+          return { staff, records: today.records, note: notes ? notes.get(date) || '' : '', loaded: today.loaded };
+        }
+        console.warn('GAS getClockData failed:', e.message);
+        const cached = localGet('gas_staff_cache').filter(s => s.active !== false);
+        if (cached.length === 0) throw e;
+        return { staff: cached, records: [], note: '', loaded: false };
+      }
+    }
+    const [y, m] = date.split('-').map(Number);
+    const notes = await getDayNotes(y, m - 1);
+    return { staff: await getStaff(), records: localGet('time_records').filter(r => r.date === date), note: notes ? notes.get(date) || '' : '', loaded: true };
   }
 
   async function saveShift(shift) {
@@ -494,19 +603,17 @@ const Storage = (() => {
   // ===== 日ごとのメモ（店の予定）=====
   // 読み込み：Map（'YYYY-MM-DD' → 文面）。読めないとき（GAS再デプロイ前・通信エラー）は null
   async function getDayNotes(year, month) {
-    const toMap = list => new Map((list || [])
-      .map(n => [normalizeDateStr(n.date), String(n.text || '').replace(/\r\n?/g, '\n').trim()])
-      .filter(([d, t]) => d && t));
     if (useGas) {
-      try { return toMap(await gasRequest('getDayNotes', { year, month })); }
+      try { return notesToMap(await gasRequest('getDayNotes', { year, month })); }
       catch (e) { console.warn('GAS getDayNotes failed:', e.message); return null; }
     }
     const prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
-    return toMap(localGet('day_notes').filter(n => String(n.date).startsWith(prefix)));
+    return notesToMap(localGet('day_notes').filter(n => String(n.date).startsWith(prefix)));
   }
 
   // その日のメモだけを保存（空なら削除）。before：読み込んだときの文面（ほかの端末の変更を上書きしないため）
   async function saveDayNote(date, text, before) {
+    invalidateShiftViewCache(String(date).slice(0, 7));
     if (useGas) {
       try { return await gasRequest('saveDayNote', { date, text, before }); }
       catch (e) { throw toWriteError(e); }
@@ -545,6 +652,7 @@ const Storage = (() => {
 
   // 変更したセルだけを保存：changes = [{ staffId, date, before, after }]（before/after は {startTime,endTime} か null）
   async function saveShiftChanges(month, changes) {
+    invalidateShiftViewCache(month);
     if (useGas) {
       try { return await gasRequest('saveShiftChanges', { month, changes }); }
       catch (e) { throw toWriteError(e); }
@@ -577,6 +685,7 @@ const Storage = (() => {
   }
 
   async function undoLastShiftSave(month, saveId) {
+    invalidateShiftViewCache(month);
     if (useGas) {
       try { return await gasRequest('undoLastShiftSave', { month, saveId }); }
       catch (e) { throw toWriteError(e); }
@@ -741,6 +850,7 @@ const Storage = (() => {
     getPayrollClosed, closePayroll, cancelPayrollClose, getAdjustments, addAdjustment, deleteAdjustment,
     addTimeRecordQueued, flushPendingTimeRecords, getPendingTimeRecords, isSendingPending, onPendingChange, PENDING_KEY,
     getShifts, saveShift, deleteShift, saveShiftsBulk,
+    fetchShiftView, getShiftViewCached, invalidateShiftViewCache, getClockData, rememberShiftView: writeShiftViewCache,
     getShiftsForEdit, saveShiftChanges, getLastShiftSave, undoLastShiftSave,
     getDayNotes, saveDayNote, getDayNoteHistory,
     getWageHistory, addWageHistory, deleteWageHistory, getMinWages, addMinWage,
